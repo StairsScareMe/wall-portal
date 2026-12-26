@@ -75,13 +75,14 @@
     <div class="row">
       <button class="minibtn" id="flip">Flip camera</button>
       <button class="minibtn" id="showmask">Show mask</button>
+      <button class="minibtn" id="flipdepth">Flip depth</button>
       <button class="minibtn" id="back">Back</button>
     </div>
   </div>
 </div>
 
 <div id="err"></div>
-<div id="ver">v10 · white blobs</div>
+<div id="ver">v11 · portal</div>
 
 <script>
 // ---------- shared: the 4 corner colors (same in projector + camera) ----------
@@ -139,6 +140,7 @@ const work = document.createElement('canvas'); const wctx = work.getContext('2d'
 
 $('flip').addEventListener('click', async ()=>{ facing = facing==='environment'?'user':'environment'; await openCam(); });
 $('showmask').addEventListener('click', (e)=>{ showMask=!showMask; const b=e.currentTarget; b.textContent=showMask?'Hide mask':'Show mask'; b.style.background=showMask?'#1f6f3a':''; });
+$('flipdepth').addEventListener('click', ()=>{ DEPTH_SIGN*=-1; });
 
 async function startCamera(){
   show('camera'); $('camera').style.display='block';
@@ -251,21 +253,17 @@ function loop(){
     } else { for(let k=0;k<4;k++) smoothPts[k]=null; }
   } else { for(let k=0;k<4;k++) smoothPts[k]=null; }
 
-  // markers: show every bright corner we detect, so a missing one is obvious
-  octx.lineWidth=3;
-  if(pts[0]){
-    const col=['#ff5555','#55ff99','#5599ff','#ffdd55'];
-    for(let k=0;k<4;k++){ octx.strokeStyle=col[k]; octx.beginPath(); octx.arc(pts[k][0],pts[k][1],14,0,7); octx.stroke(); }
-  } else {
-    octx.strokeStyle='#88ffdd'; for(const p of dispBlobs){ octx.beginPath(); octx.arc(p[0],p[1],12,0,7); octx.stroke(); }
+  // while searching, show detected corners so a missing one is obvious
+  if(!pts[0]){
+    octx.strokeStyle='#88ffdd'; octx.lineWidth=3;
+    for(const p of dispBlobs){ octx.beginPath(); octx.arc(p[0],p[1],12,0,7); octx.stroke(); }
   }
 
   let jit = null;
   if(pts[0]){
-    octx.strokeStyle='#ffffffcc'; octx.lineWidth=2; octx.beginPath();
-    octx.moveTo(pts[0][0],pts[0][1]); for(let k=1;k<4;k++)octx.lineTo(pts[k][0],pts[k][1]); octx.closePath(); octx.stroke();
     const H = homography(WORLD, pts);
-    if(H){ drawGrid(H); drawCube(H, vw, vh, fit); }
+    const pose = H ? poseFromH(H, fit) : null;
+    if(pose) drawPortal(octx, pose, pts, fit);
     if(last){ let s=0; for(let k=0;k<4;k++) s+=Math.hypot(pts[k][0]-last[k][0], pts[k][1]-last[k][1]); jit=s/4; }
     last = pts.map(p=>[p[0],p[1]]);
   } else last=null;
@@ -319,29 +317,55 @@ function drawGrid(H){
   }
 }
 
-// crude pose from homography to pop a cube "into" the wall (proves depth tracking)
-function drawCube(H, vw, vh, fit){
-  // intrinsics guess in processing/display space: use display fit size
+// recover camera pose from the homography -> a proj(x,y,z) for the window-plane frame
+// world: window is the unit square at z=0; +z goes INTO the wall
+let DEPTH_SIGN = 1; // flipped at runtime if the scene pops toward the viewer instead of into the wall
+function poseFromH(H, fit){
   const f = fit.w, cx = fit.x+fit.w/2, cy = fit.y+fit.h/2;
-  const Kinv = [1/f,0,-cx/f, 0,1/f,-cy/f, 0,0,1];
-  function mul(m,x,y,z){ return [m[0]*x+m[1]*y+m[2]*z, m[3]*x+m[4]*y+m[5]*z, m[6]*x+m[7]*y+m[8]*z]; }
+  const mul=(m,x,y,z)=>[m[0]*x+m[1]*y+m[2]*z, m[3]*x+m[4]*y+m[5]*z, m[6]*x+m[7]*y+m[8]*z];
+  const Kinv=[1/f,0,-cx/f, 0,1/f,-cy/f, 0,0,1];
   const h1=mul(Kinv,H[0],H[3],H[6]), h2=mul(Kinv,H[1],H[4],H[7]), h3=mul(Kinv,H[2],H[5],H[8]);
   const l=1/Math.hypot(h1[0],h1[1],h1[2]);
+  if(!isFinite(l)||l===0) return null;
   const r1=h1.map(v=>v*l), r2=h2.map(v=>v*l), t=h3.map(v=>v*l);
-  const r3=[r1[1]*r2[2]-r1[2]*r2[1], r1[2]*r2[0]-r1[0]*r2[2], r1[0]*r2[1]-r1[1]*r2[0]];
-  function proj(x,y,z){
+  let r3=[r1[1]*r2[2]-r1[2]*r2[1], r1[2]*r2[0]-r1[0]*r2[2], r1[0]*r2[1]-r1[1]*r2[0]];
+  const proj=(x,y,z)=>{
+    z*=DEPTH_SIGN;
     const X=r1[0]*x+r2[0]*y+r3[0]*z+t[0], Y=r1[1]*x+r2[1]*y+r3[1]*z+t[1], Z=r1[2]*x+r2[2]*y+r3[2]*z+t[2];
-    if(Z<=0) return null;
-    return [ f*X/Z+cx, f*Y/Z+cy ];
-  }
-  const d=0.5; // depth into the wall
-  const base=[[0,0,0],[1,0,0],[1,1,0],[0,1,0]];
-  const top =[[0,0,d],[1,0,d],[1,1,d],[0,1,d]];
-  const B=base.map(p=>proj(...p)), T=top.map(p=>proj(...p));
-  if(B.some(p=>!p)||T.some(p=>!p)) return;
-  octx.strokeStyle='#ffd166'; octx.lineWidth=2.5;
-  const edge=(a,b)=>{octx.beginPath();octx.moveTo(a[0],a[1]);octx.lineTo(b[0],b[1]);octx.stroke();};
-  for(let i=0;i<4;i++){ edge(T[i],T[(i+1)%4]); edge(B[i],T[i]); }
+    if(Z<=0.0001) return null;
+    return [f*X/Z+cx, f*Y/Z+cy];
+  };
+  return {proj};
+}
+function poly(ctx,P,fill){ if(P.some(p=>!p))return; ctx.beginPath(); ctx.moveTo(P[0][0],P[0][1]); for(let k=1;k<P.length;k++)ctx.lineTo(P[k][0],P[k][1]); ctx.closePath(); ctx.fillStyle=fill; ctx.fill(); }
+
+// the portal: a room receding into the wall, rendered off-axis so it responds to the phone's viewpoint
+function drawPortal(ctx, pose, quad, fit){
+  const proj=pose.proj, D=1.8;
+  const Pw=[[0,0,0],[1,0,0],[1,1,0],[0,1,0]].map(p=>proj(p[0],p[1],p[2]));
+  const Pb=[[0,0,D],[1,0,D],[1,1,D],[0,1,D]].map(p=>proj(p[0],p[1],p[2]));
+  if(Pw.some(p=>!p)||Pb.some(p=>!p)) return;
+  ctx.save();
+  // clip to the detected window so the world only shows through the opening
+  ctx.beginPath(); ctx.moveTo(quad[0][0],quad[0][1]); for(let k=1;k<4;k++)ctx.lineTo(quad[k][0],quad[k][1]); ctx.closePath(); ctx.clip();
+  ctx.fillStyle='#04050b'; ctx.fill();
+  // back wall + four side faces (simple shading)
+  poly(ctx,Pb,'#0b1430');
+  const side=['#16213f','#0e1730','#121d3a','#0c1428'];
+  for(let k=0;k<4;k++) poly(ctx,[Pw[k],Pw[(k+1)%4],Pb[(k+1)%4],Pb[k]], side[k]);
+  // depth rings for a strong sense of distance
+  ctx.strokeStyle='rgba(120,180,255,0.30)'; ctx.lineWidth=1.4;
+  for(let s=1;s<=7;s++){ const z=D*s/8; const r=[[0,0,z],[1,0,z],[1,1,z],[0,1,z]].map(p=>proj(p[0],p[1],p[2]));
+    if(r.every(q=>q)){ ctx.beginPath(); ctx.moveTo(r[0][0],r[0][1]); for(let k=1;k<4;k++)ctx.lineTo(r[k][0],r[k][1]); ctx.closePath(); ctx.stroke(); } }
+  // corner edges window->back
+  for(let k=0;k<4;k++){ ctx.beginPath(); ctx.moveTo(Pw[k][0],Pw[k][1]); ctx.lineTo(Pb[k][0],Pb[k][1]); ctx.stroke(); }
+  // a glowing orb floating at mid-depth (parallax focal point)
+  const c=proj(0.5,0.5,D*0.5);
+  if(c){ const rad=Math.max(5, Math.hypot(Pw[1][0]-Pw[0][0], Pw[1][1]-Pw[0][1])*0.10);
+    const g=ctx.createRadialGradient(c[0],c[1],0,c[0],c[1],rad*2.6);
+    g.addColorStop(0,'#bfe8ff'); g.addColorStop(0.5,'#5fb0ff'); g.addColorStop(1,'rgba(40,90,180,0)');
+    ctx.fillStyle=g; ctx.beginPath(); ctx.arc(c[0],c[1],rad*2.6,0,7); ctx.fill(); }
+  ctx.restore();
 }
 
 // handle rotate / resize
