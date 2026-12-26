@@ -81,16 +81,18 @@
 </div>
 
 <div id="err"></div>
-<div id="ver">v7 · big green</div>
+<div id="ver">v8 · red/blue/white</div>
 
 <script>
 // ---------- shared: the 4 corner colors (same in projector + camera) ----------
 // order: TL, TR, BR, BL  (matches world unit-square corners below)
+// On a cheap LCD projector only red, blue and WHITE survive the glow; green/magenta wash out.
+// So TL=red and BR=blue (by hue), and TR/BL are white (by brightness), told apart by position.
 const CORNERS = [
   { name:'TL', hue:0,   css:'#ff3030' }, // red
-  { name:'TR', hue:120, css:'#00ff00' }, // green (pure = brightest/most saturated, survives glow)
+  { name:'TR', hue:-1,  css:'#ffffff' }, // white (top-right)
   { name:'BR', hue:226, css:'#3060ff' }, // blue
-  { name:'BL', hue:300, css:'#ff30ff' }, // magenta (far from green; yellow was too close)
+  { name:'BL', hue:-1,  css:'#ffffff' }, // white (bottom-left)
 ];
 const WORLD = [ [0,0],[1,0],[1,1],[0,1] ]; // unit square, same order as CORNERS
 
@@ -120,9 +122,8 @@ function startProjector(){
     const pts = [[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
     const r = Math.max(10, m*0.034);
     pts.forEach((p,i)=>{
-      const rr = r * (i===1 ? 1.5 : 1); // green (TR) bigger: it washes out most on cheap projectors
       ctx.beginPath(); ctx.fillStyle = CORNERS[i].css;
-      ctx.arc(p[0],p[1],rr,0,7); ctx.fill();
+      ctx.arc(p[0],p[1],r,0,7); ctx.fill();
     });
   }
   draw();
@@ -180,8 +181,10 @@ function loop(){
   const hueTol = 24;
   const minArea = Math.max(2, +$('minarea').value * (pw*ph)/(480*360) * 0.6);
 
-  // pass A: classify each pixel to its closest corner color, weighted by saturation (vivid dot beats faint glow)
-  const MASKCOL = [[255,48,48],[0,255,0],[48,112,255],[255,48,255]];
+  // pass A: TL=red & BR=blue by hue; TR(1) & BL(3) are WHITE (brightest), split by the diagonal
+  const MASKCOL = [[255,48,48],[235,235,235],[48,112,255],[235,235,235]];
+  const whiteV = 0.52 + (1-sens/100)*0.30;   // white dots are the brightest thing; grey glow is dimmer
+  const whiteS = 0.20 + (sens/100)*0.18;     // white = low saturation
   const cls = new Int8Array(pw*ph).fill(-1);
   const wmap = new Float32Array(pw*ph);
   const acc = CORNERS.map(()=>({wx:0,wy:0,w:0,n:0}));
@@ -190,14 +193,20 @@ function loop(){
     for(let x=0;x<pw;x++){
       const i=(y*pw+x)*4;
       const [h,s,v]=rgb2hsv(data[i],data[i+1],data[i+2]);
-      if(s<minS||v<minV) continue;
-      let best=-1,bd=hueTol;
-      for(let k=0;k<4;k++){ const d=hueDist(h,CORNERS[k].hue); if(d<bd){bd=d;best=k;} }
-      if(best<0) continue;
-      const idx=y*pw+x, w=(s-minS)+0.03;
-      cls[idx]=best; wmap[idx]=w;
-      const a=acc[best]; a.wx+=x*w; a.wy+=y*w; a.w+=w; a.n++;
-      if(maskOut){ const c=MASKCOL[best]; maskOut.data[i]=c[0];maskOut.data[i+1]=c[1];maskOut.data[i+2]=c[2];maskOut.data[i+3]=255; }
+      let k=-1, w=0;
+      if(v>=whiteV && s<=whiteS){                       // white dot -> TR(1) or BL(3) by diagonal
+        k = ((x/pw - y/ph)>=0) ? 1 : 3;
+        w = (v-whiteV)+0.03;
+      } else if(s>=minS && v>=minV){                    // colored dot -> red(0) or blue(2)
+        let bd=hueTol;
+        for(const ci of [0,2]){ const d=hueDist(h,CORNERS[ci].hue); if(d<bd){bd=d;k=ci;} }
+        if(k>=0) w=(s-minS)+0.03;
+      }
+      if(k<0) continue;
+      const idx=y*pw+x;
+      cls[idx]=k; wmap[idx]=w;
+      const a=acc[k]; a.wx+=x*w; a.wy+=y*w; a.w+=w; a.n++;
+      if(maskOut){ const c=MASKCOL[k]; maskOut.data[i]=c[0];maskOut.data[i+1]=c[1];maskOut.data[i+2]=c[2];maskOut.data[i+3]=255; }
     }
   }
   // pass B: refine each centroid to the saturation-weighted cluster near it (rejects faint scattered glow)
