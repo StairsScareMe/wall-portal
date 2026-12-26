@@ -134,7 +134,7 @@ const video=$('video'), overlay=$('overlay'), octx=overlay.getContext('2d');
 const work = document.createElement('canvas'); const wctx = work.getContext('2d', { willReadFrequently:true });
 
 $('flip').addEventListener('click', async ()=>{ facing = facing==='environment'?'user':'environment'; await openCam(); });
-$('showmask').addEventListener('click', ()=>{ showMask=!showMask; });
+$('showmask').addEventListener('click', (e)=>{ showMask=!showMask; const b=e.currentTarget; b.textContent=showMask?'Hide mask':'Show mask'; b.style.background=showMask?'#1f6f3a':''; });
 
 async function startCamera(){
   show('camera'); $('camera').style.display='block';
@@ -218,9 +218,10 @@ function loop(){
 
   octx.clearRect(0,0,overlay.width,overlay.height);
   if(showMask && maskOut){
-    // draw mask scaled into the fit rect
+    // darken the camera view, then light up only the picked-up pixels in bright colors
+    octx.fillStyle='rgba(0,0,0,0.82)'; octx.fillRect(0,0,overlay.width,overlay.height);
     const tmp=document.createElement('canvas'); tmp.width=pw; tmp.height=ph; tmp.getContext('2d').putImageData(maskOut,0,0);
-    octx.globalAlpha=0.9; octx.drawImage(tmp, fit.x, fit.y, fit.w, fit.h); octx.globalAlpha=1;
+    octx.imageSmoothingEnabled=false; octx.drawImage(tmp, fit.x, fit.y, fit.w, fit.h); octx.imageSmoothingEnabled=true;
   }
 
   // centroids in display coords
