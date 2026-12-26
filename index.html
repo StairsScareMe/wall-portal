@@ -81,7 +81,7 @@
 </div>
 
 <div id="err"></div>
-<div id="ver">v8 · red/blue/white</div>
+<div id="ver">v9 · steady lock</div>
 
 <script>
 // ---------- shared: the 4 corner colors (same in projector + camera) ----------
@@ -164,6 +164,7 @@ function rgb2hsv(r,g,b){
 function hueDist(a,b){ let d=Math.abs(a-b)%360; return d>180?360-d:d; }
 
 let last=null, fpsT=performance.now(), fpsN=0, fps=0, jitSm=0;
+let miss=[0,0,0,0], smoothPts=[null,null,null,null]; // temporal hold + smoothing per corner
 
 function loop(){
   raf = requestAnimationFrame(loop);
@@ -237,14 +238,28 @@ function loop(){
   }
 
   // centroids in display coords
-  const pts=[]; let found=0;
+  // raw detections this frame
+  const raw=[];
   for(let k=0;k<4;k++){
     const a=accR[k];
     if(a.n>=minArea && a.w>0){
       const cx=a.wx/a.w, cy=a.wy/a.w;
-      const dx = fit.x + (cx/pw)*fit.w, dy = fit.y + (cy/ph)*fit.h;
-      pts[k]=[dx,dy]; found++;
-    } else pts[k]=null;
+      raw[k]=[fit.x+(cx/pw)*fit.w, fit.y+(cy/ph)*fit.h];
+    } else raw[k]=null;
+  }
+  // temporal hold (ride out brief dropouts) + position smoothing (kill jitter)
+  const HOLD=12, SM=0.45;
+  const pts=[]; let found=0;
+  for(let k=0;k<4;k++){
+    if(raw[k]){
+      miss[k]=0;
+      smoothPts[k] = smoothPts[k] ? [smoothPts[k][0]+(raw[k][0]-smoothPts[k][0])*SM, smoothPts[k][1]+(raw[k][1]-smoothPts[k][1])*SM] : raw[k].slice();
+    } else {
+      miss[k]++;
+      if(!(smoothPts[k] && miss[k]<=HOLD)) smoothPts[k]=null;
+    }
+    pts[k]=smoothPts[k]||null;
+    if(pts[k]) found++;
   }
 
   // draw found corner markers
