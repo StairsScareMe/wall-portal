@@ -69,7 +69,7 @@
     <span class="pill" id="fps">– fps</span>
   </div>
   <div id="controls">
-    <div class="row"><label>Sensitivity</label><input type="range" id="sens" min="0" max="100" value="70"></div>
+    <div class="row"><label>Sensitivity</label><input type="range" id="sens" min="0" max="100" value="50"></div>
     <div class="row"><label>Dot size min</label><input type="range" id="minarea" min="1" max="100" value="12"></div>
     <div class="row">
       <button class="minibtn" id="flip">Flip camera</button>
@@ -172,9 +172,9 @@ function loop(){
   const img = wctx.getImageData(0,0,pw,ph), data=img.data;
 
   const sens = +$('sens').value;                 // 0..100 (higher = catches dimmer/washed-out dots)
-  const minS = 0.10 + (1-sens/100)*0.40;          // low floor so glow-washed green still registers
-  const minV = 0.22 + (1-sens/100)*0.30;
-  const hueTol = 26;
+  const minS = 0.18 + (1-sens/100)*0.34;          // moderate: rejects grey glow, still allows washed green
+  const minV = 0.25 + (1-sens/100)*0.25;
+  const hueTol = 24;
   const minArea = Math.max(2, +$('minarea').value * (pw*ph)/(480*360) * 0.6);
 
   // pass A: classify each pixel to its closest corner color, weighted by saturation (vivid dot beats faint glow)
