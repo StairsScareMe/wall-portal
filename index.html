@@ -71,7 +71,7 @@
   </div>
   <div id="controls">
     <div class="row"><label>Sensitivity</label><input type="range" id="sens" min="0" max="100" value="50"></div>
-    <div class="row"><label>Dot size min</label><input type="range" id="minarea" min="1" max="100" value="12"></div>
+    <div class="row"><label>Dot size min</label><input type="range" id="minarea" min="1" max="100" value="6"></div>
     <div class="row">
       <button class="minibtn" id="flip">Flip camera</button>
       <button class="minibtn" id="showmask">Show mask</button>
@@ -81,7 +81,7 @@
 </div>
 
 <div id="err"></div>
-<div id="ver">v6 · magenta</div>
+<div id="ver">v7 · big green</div>
 
 <script>
 // ---------- shared: the 4 corner colors (same in projector + camera) ----------
@@ -118,10 +118,11 @@ function startProjector(){
     ctx.strokeRect(x0,y0,x1-x0,y1-y0);
     // corner dots (TL,TR,BR,BL)
     const pts = [[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
-    const r = Math.max(10, m*0.03);
+    const r = Math.max(10, m*0.034);
     pts.forEach((p,i)=>{
+      const rr = r * (i===1 ? 1.5 : 1); // green (TR) bigger: it washes out most on cheap projectors
       ctx.beginPath(); ctx.fillStyle = CORNERS[i].css;
-      ctx.arc(p[0],p[1],r,0,7); ctx.fill();
+      ctx.arc(p[0],p[1],rr,0,7); ctx.fill();
     });
   }
   draw();
