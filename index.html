@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Wall Portal — Tracking Test</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #000; color: #eee;
+    font-family: -apple-system, system-ui, Segoe UI, Roboto, sans-serif; overflow: hidden; }
+  #start { position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 22px; padding: 24px; text-align: center; }
+  #start h1 { font-size: 1.5rem; margin: 0; font-weight: 650; letter-spacing: .3px; }
+  #start p { max-width: 460px; margin: 0; color: #9aa; line-height: 1.5; font-size: .95rem; }
+  .btn { appearance: none; border: 1px solid #2e3a46; background: #121a22; color: #eaf2ff;
+    font-size: 1.05rem; font-weight: 600; padding: 18px 26px; border-radius: 14px; min-width: 260px; cursor: pointer; }
+  .btn:active { background: #1b2730; }
+  .btn small { display: block; font-weight: 400; color: #8fa; margin-top: 4px; font-size: .78rem; color:#89a; }
+
+  /* Projector view */
+  #projector { position: fixed; inset: 0; background: #000; display: none; }
+  #projCanvas { width: 100%; height: 100%; display: block; }
+  #projHint { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+    color: #556; font-size: .8rem; letter-spacing: .5px; }
+
+  /* Camera view */
+  #camera { position: fixed; inset: 0; display: none; background:#000; }
+  #video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background:#000; }
+  #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #hud { position: fixed; top: 0; left: 0; right: 0; padding: 10px 12px;
+    display: flex; gap: 14px; align-items: center; flex-wrap: wrap;
+    font-variant-numeric: tabular-nums; font-size: .82rem;
+    background: linear-gradient(#000c, #0000); pointer-events: none; }
+  #hud .pill { background:#0009; border:1px solid #223; border-radius:999px; padding:4px 10px; }
+  #hud .lock { font-weight:700; }
+  .lockgood { color:#4ade80; } .lockbad { color:#f87171; }
+  #controls { position: fixed; bottom: 0; left: 0; right: 0; padding: 12px 14px calc(12px + env(safe-area-inset-bottom));
+    background: linear-gradient(#0000, #000d); display: flex; flex-direction: column; gap: 10px; }
+  #controls .row { display: flex; gap: 10px; align-items: center; }
+  #controls label { font-size: .78rem; color:#9ab; min-width: 86px; }
+  #controls input[type=range] { flex: 1; }
+  .minibtn { border:1px solid #2e3a46; background:#121a22; color:#dfe; border-radius:10px; padding:9px 14px; font-size:.85rem; cursor:pointer; }
+  .minibtn:active { background:#1b2730; }
+  #err { position: fixed; inset: 0; display:none; align-items:center; justify-content:center; padding:30px; text-align:center; color:#f87171; }
+</style>
+</head>
+<body>
+
+<div id="start">
+  <h1>Wall Portal · Tracking Test</h1>
+  <p>Step 1: can your phone lock onto the projected frame? Open this on the <b>computer</b> and pick Projector (send it to the projector, fullscreen). Open the same link on your <b>phone</b> and pick Camera, then point it at the projected frame.</p>
+  <button class="btn" data-mode="projector">🖥️ Projector<small>show the frame + corner dots on the wall</small></button>
+  <button class="btn" data-mode="camera">📱 Camera<small>track the frame through your phone</small></button>
+</div>
+
+<div id="projector">
+  <canvas id="projCanvas"></canvas>
+  <div id="projHint">WALL PORTAL — point your phone's camera here</div>
+</div>
+
+<div id="camera">
+  <video id="video" playsinline muted></video>
+  <canvas id="overlay"></canvas>
+  <div id="hud">
+    <span class="pill lock" id="lock">● searching</span>
+    <span class="pill" id="found">corners 0/4</span>
+    <span class="pill" id="jit">jitter –</span>
+    <span class="pill" id="fps">– fps</span>
+  </div>
+  <div id="controls">
+    <div class="row"><label>Sensitivity</label><input type="range" id="sens" min="0" max="100" value="55"></div>
+    <div class="row"><label>Dot size min</label><input type="range" id="minarea" min="1" max="100" value="12"></div>
+    <div class="row">
+      <button class="minibtn" id="flip">Flip camera</button>
+      <button class="minibtn" id="showmask">Show mask</button>
+      <button class="minibtn" id="back">Back</button>
+    </div>
+  </div>
+</div>
+
+<div id="err"></div>
+
+<script>
+// ---------- shared: the 4 corner colors (same in projector + camera) ----------
+// order: TL, TR, BR, BL  (matches world unit-square corners below)
+const CORNERS = [
+  { name:'TL', hue:0,   css:'#ff1133' }, // red
+  { name:'TR', hue:135, css:'#22ff55' }, // green
+  { name:'BR', hue:225, css:'#2a7bff' }, // blue
+  { name:'BL', hue:55,  css:'#ffdd22' }, // yellow
+];
+const WORLD = [ [0,0],[1,0],[1,1],[0,1] ]; // unit square, same order as CORNERS
+
+const $ = s => document.getElementById(s);
+function show(id){ for(const k of ['start','projector','camera']) $(k).style.display = (k===id)?'block':'none'; if(id==='camera') $('camera').style.display='block'; }
+
+document.querySelectorAll('#start .btn').forEach(b=>{
+  b.addEventListener('click', ()=> b.dataset.mode==='projector' ? startProjector() : startCamera());
+});
+$('back').addEventListener('click', ()=>{ stopCamera(); show('start'); });
+
+// ================= PROJECTOR =================
+function startProjector(){
+  show('projector');
+  const c = $('projCanvas'), ctx = c.getContext('2d');
+  function draw(){
+    const w = c.width = c.clientWidth, h = c.height = c.clientHeight;
+    ctx.fillStyle = '#000'; ctx.fillRect(0,0,w,h);
+    // frame rectangle: 64% of the smaller dimension, centered
+    const m = Math.min(w,h);
+    const fw = w*0.64, fh = h*0.64;
+    const x0 = (w-fw)/2, y0 = (h-fh)/2, x1 = x0+fw, y1 = y0+fh;
+    // frame outline
+    ctx.strokeStyle = '#2b3440'; ctx.lineWidth = Math.max(2, m*0.004);
+    ctx.strokeRect(x0,y0,x1-x0,y1-y0);
+    // corner dots (TL,TR,BR,BL)
+    const pts = [[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
+    const r = Math.max(10, m*0.03);
+    pts.forEach((p,i)=>{
+      ctx.beginPath(); ctx.fillStyle = CORNERS[i].css;
+      ctx.arc(p[0],p[1],r,0,7); ctx.fill();
+      // small white core helps the camera find the centroid cleanly
+      ctx.beginPath(); ctx.fillStyle = '#fff'; ctx.arc(p[0],p[1],r*0.22,0,7); ctx.fill();
+    });
+  }
+  draw();
+  window.addEventListener('resize', draw);
+  // click to toggle fullscreen on the computer
+  c.addEventListener('click', ()=>{ if(!document.fullscreenElement) c.requestFullscreen?.().catch(()=>{}); else document.exitFullscreen?.(); });
+}
+
+// ================= CAMERA =================
+let stream=null, facing='environment', raf=0, showMask=false;
+const video=$('video'), overlay=$('overlay'), octx=overlay.getContext('2d');
+const work = document.createElement('canvas'); const wctx = work.getContext('2d', { willReadFrequently:true });
+
+$('flip').addEventListener('click', async ()=>{ facing = facing==='environment'?'user':'environment'; await openCam(); });
+$('showmask').addEventListener('click', ()=>{ showMask=!showMask; });
+
+async function startCamera(){
+  show('camera'); $('camera').style.display='block';
+  try { await openCam(); loop(); }
+  catch(e){ fail('Camera error: '+e.message+'\n\nMake sure you opened this over https:// and allowed camera access.'); }
+}
+async function openCam(){
+  if(stream) stream.getTracks().forEach(t=>t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode: facing, width:{ideal:1280}, height:{ideal:720} }, audio:false });
+  video.srcObject = stream; await video.play();
+}
+function stopCamera(){ cancelAnimationFrame(raf); if(stream){ stream.getTracks().forEach(t=>t.stop()); stream=null; } }
+function fail(msg){ $('err').style.display='flex'; $('err').textContent=msg; }
+
+// RGB->HSV (h 0..360, s,v 0..1)
+function rgb2hsv(r,g,b){
+  r/=255; g/=255; b/=255;
+  const mx=Math.max(r,g,b), mn=Math.min(r,g,b), d=mx-mn;
+  let h=0;
+  if(d){ if(mx===r) h=((g-b)/d)%6; else if(mx===g) h=(b-r)/d+2; else h=(r-g)/d+4; h*=60; if(h<0)h+=360; }
+  return [h, mx?d/mx:0, mx];
+}
+function hueDist(a,b){ let d=Math.abs(a-b)%360; return d>180?360-d:d; }
+
+let last=null, fpsT=performance.now(), fpsN=0, fps=0, jitSm=0;
+
+function loop(){
+  raf = requestAnimationFrame(loop);
+  if(!video.videoWidth) return;
+  const vw=video.videoWidth, vh=video.videoHeight;
+  // processing resolution (cap width ~ 480 for speed)
+  const pw = Math.min(480, vw), ph = Math.round(vh*pw/vw);
+  work.width=pw; work.height=ph;
+  wctx.drawImage(video,0,0,pw,ph);
+  const img = wctx.getImageData(0,0,pw,ph), data=img.data;
+
+  const sens = +$('sens').value;                 // 0..100
+  const minS = 0.30 + (1-sens/100)*0.35;          // higher sensitivity -> lower sat threshold
+  const minV = 0.35 + (1-sens/100)*0.30;
+  const hueTol = 24;
+  const minArea = Math.max(2, +$('minarea').value * (pw*ph)/(480*360) * 0.6);
+
+  // accumulate centroid per corner color
+  const acc = CORNERS.map(()=>({x:0,y:0,n:0}));
+  const maskOut = showMask ? octx.createImageData(pw,ph) : null;
+  for(let y=0;y<ph;y++){
+    for(let x=0;x<pw;x++){
+      const i=(y*pw+x)*4;
+      const [h,s,v]=rgb2hsv(data[i],data[i+1],data[i+2]);
+      if(s<minS||v<minV) continue;
+      let best=-1,bd=hueTol;
+      for(let k=0;k<4;k++){ const d=hueDist(h,CORNERS[k].hue); if(d<bd){bd=d;best=k;} }
+      if(best<0) continue;
+      const a=acc[best]; a.x+=x; a.y+=y; a.n++;
+      if(maskOut){ const j=i; maskOut.data[j]=data[i];maskOut.data[j+1]=data[i+1];maskOut.data[j+2]=data[i+2];maskOut.data[j+3]=255; }
+    }
+  }
+  // overlay fills the window; map processing coords -> displayed video rect (object-fit:contain)
+  overlay.width = window.innerWidth; overlay.height = window.innerHeight;
+  const fit = fitContain(vw,vh, overlay.width, overlay.height);
+
+  octx.clearRect(0,0,overlay.width,overlay.height);
+  if(showMask && maskOut){
+    // draw mask scaled into the fit rect
+    const tmp=document.createElement('canvas'); tmp.width=pw; tmp.height=ph; tmp.getContext('2d').putImageData(maskOut,0,0);
+    octx.globalAlpha=0.9; octx.drawImage(tmp, fit.x, fit.y, fit.w, fit.h); octx.globalAlpha=1;
+  }
+
+  // centroids in display coords
+  const pts=[]; let found=0;
+  for(let k=0;k<4;k++){
+    const a=acc[k];
+    if(a.n>=minArea){
+      const cx=a.x/a.n, cy=a.y/a.n;
+      const dx = fit.x + (cx/pw)*fit.w, dy = fit.y + (cy/ph)*fit.h;
+      pts[k]=[dx,dy]; found++;
+    } else pts[k]=null;
+  }
+
+  // draw found corner markers
+  for(let k=0;k<4;k++){ if(!pts[k])continue;
+    octx.strokeStyle=CORNERS[k].css; octx.lineWidth=3; octx.beginPath(); octx.arc(pts[k][0],pts[k][1],14,0,7); octx.stroke();
+  }
+
+  let jit = null;
+  if(found===4){
+    // quad
+    octx.strokeStyle='#ffffffcc'; octx.lineWidth=2; octx.beginPath();
+    octx.moveTo(pts[0][0],pts[0][1]); for(let k=1;k<4;k++)octx.lineTo(pts[k][0],pts[k][1]); octx.closePath(); octx.stroke();
+    // homography world(unit square)->image
+    const H = homography(WORLD, pts);
+    if(H){
+      drawGrid(H); drawCube(H, vw, vh, fit);
+    }
+    // jitter vs last frame
+    if(last){ let s=0; for(let k=0;k<4;k++) s+=Math.hypot(pts[k][0]-last[k][0], pts[k][1]-last[k][1]); jit=s/4; }
+    last = pts.map(p=>[p[0],p[1]]);
+  } else { last=null; }
+
+  // HUD
+  const lk=$('lock');
+  if(found===4){ lk.textContent='● LOCKED'; lk.className='pill lock lockgood'; }
+  else { lk.textContent='● searching'; lk.className='pill lock lockbad'; }
+  $('found').textContent=`corners ${found}/4`;
+  if(jit!=null){ jitSm = jitSm*0.8 + jit*0.2; $('jit').textContent=`jitter ${jitSm.toFixed(1)} px`; }
+  else $('jit').textContent='jitter –';
+  fpsN++; const now=performance.now(); if(now-fpsT>500){ fps=Math.round(fpsN*1000/(now-fpsT)); fpsN=0; fpsT=now; $('fps').textContent=fps+' fps'; }
+}
+
+function fitContain(vw,vh,cw,ch){
+  const s=Math.min(cw/vw, ch/vh); const w=vw*s, h=vh*s;
+  return { x:(cw-w)/2, y:(ch-h)/2, w, h, s };
+}
+
+// ---- homography via DLT (4 pts), src unit coords -> dst image coords. returns 3x3 (row-major) ----
+function homography(src, dst){
+  const A=[], b=[];
+  for(let i=0;i<4;i++){
+    const [x,y]=src[i], [u,v]=dst[i];
+    A.push([x,y,1,0,0,0,-u*x,-u*y]); b.push(u);
+    A.push([0,0,0,x,y,1,-v*x,-v*y]); b.push(v);
+  }
+  const h=solve8(A,b); if(!h) return null;
+  return [h[0],h[1],h[2], h[3],h[4],h[5], h[6],h[7],1];
+}
+function solve8(A,b){
+  const n=8, M=A.map((r,i)=>r.concat(b[i]));
+  for(let c=0;c<n;c++){
+    let p=c; for(let r=c+1;r<n;r++) if(Math.abs(M[r][c])>Math.abs(M[p][c])) p=r;
+    if(Math.abs(M[p][c])<1e-9) return null;
+    [M[c],M[p]]=[M[p],M[c]];
+    const pv=M[c][c]; for(let j=c;j<=n;j++) M[c][j]/=pv;
+    for(let r=0;r<n;r++){ if(r===c)continue; const f=M[r][c]; for(let j=c;j<=n;j++) M[r][j]-=f*M[c][j]; }
+  }
+  return M.map(r=>r[n]);
+}
+function applyH(H,x,y){ const d=H[6]*x+H[7]*y+H[8]; return [(H[0]*x+H[1]*y+H[2])/d, (H[3]*x+H[4]*y+H[5])/d]; }
+
+function drawGrid(H){
+  octx.strokeStyle='#7fd7ff66'; octx.lineWidth=1; const N=6;
+  for(let i=0;i<=N;i++){
+    octx.beginPath(); let t=i/N;
+    for(let j=0;j<=N;j++){ const p=applyH(H,j/N,t); j?octx.lineTo(p[0],p[1]):octx.moveTo(p[0],p[1]); } octx.stroke();
+    octx.beginPath();
+    for(let j=0;j<=N;j++){ const p=applyH(H,t,j/N); j?octx.lineTo(p[0],p[1]):octx.moveTo(p[0],p[1]); } octx.stroke();
+  }
+}
+
+// crude pose from homography to pop a cube "into" the wall (proves depth tracking)
+function drawCube(H, vw, vh, fit){
+  // intrinsics guess in processing/display space: use display fit size
+  const f = fit.w, cx = fit.x+fit.w/2, cy = fit.y+fit.h/2;
+  const Kinv = [1/f,0,-cx/f, 0,1/f,-cy/f, 0,0,1];
+  function mul(m,x,y,z){ return [m[0]*x+m[1]*y+m[2]*z, m[3]*x+m[4]*y+m[5]*z, m[6]*x+m[7]*y+m[8]*z]; }
+  const h1=mul(Kinv,H[0],H[3],H[6]), h2=mul(Kinv,H[1],H[4],H[7]), h3=mul(Kinv,H[2],H[5],H[8]);
+  const l=1/Math.hypot(h1[0],h1[1],h1[2]);
+  const r1=h1.map(v=>v*l), r2=h2.map(v=>v*l), t=h3.map(v=>v*l);
+  const r3=[r1[1]*r2[2]-r1[2]*r2[1], r1[2]*r2[0]-r1[0]*r2[2], r1[0]*r2[1]-r1[1]*r2[0]];
+  function proj(x,y,z){
+    const X=r1[0]*x+r2[0]*y+r3[0]*z+t[0], Y=r1[1]*x+r2[1]*y+r3[1]*z+t[1], Z=r1[2]*x+r2[2]*y+r3[2]*z+t[2];
+    if(Z<=0) return null;
+    return [ f*X/Z+cx, f*Y/Z+cy ];
+  }
+  const d=0.5; // depth into the wall
+  const base=[[0,0,0],[1,0,0],[1,1,0],[0,1,0]];
+  const top =[[0,0,d],[1,0,d],[1,1,d],[0,1,d]];
+  const B=base.map(p=>proj(...p)), T=top.map(p=>proj(...p));
+  if(B.some(p=>!p)||T.some(p=>!p)) return;
+  octx.strokeStyle='#ffd166'; octx.lineWidth=2.5;
+  const edge=(a,b)=>{octx.beginPath();octx.moveTo(a[0],a[1]);octx.lineTo(b[0],b[1]);octx.stroke();};
+  for(let i=0;i<4;i++){ edge(T[i],T[(i+1)%4]); edge(B[i],T[i]); }
+}
+
+// handle rotate / resize
+addEventListener('resize', ()=>{ overlay.width=window.innerWidth; overlay.height=window.innerHeight; });
+</script>
+</body>
+</html>
