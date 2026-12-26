@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wall Portal — World</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none;}
+  #c{display:block;width:100vw;height:100vh;}
+  #hint{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);
+    font:500 13px system-ui,sans-serif;color:#ffffff88;background:#0006;padding:6px 12px;border-radius:999px;
+    transition:opacity .6s;pointer-events:none;}
+  #hint.gone{opacity:0;}
+  #ver{position:fixed;right:8px;bottom:6px;color:#ffffff44;font:600 .72rem/1 monospace;pointer-events:none;}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hint">Arrows look · W/S move · [ ] zoom · Space auto-drift · F fullscreen · H hide this</div>
+<div id="ver">world v1</div>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({canvas, antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+const scene = new THREE.Scene();
+const SKY = new THREE.Color(0x8fc4f0);
+scene.background = SKY;
+
+const N = 72;                 // terrain grid
+const WATER = 3.0;            // water level
+scene.fog = new THREE.Fog(SKY, N*0.35, N*1.5);
+
+const camera = new THREE.PerspectiveCamera(60, innerWidth/innerHeight, 0.1, 1000);
+
+// ---- lighting ----
+scene.add(new THREE.HemisphereLight(0xcfe8ff, 0x403826, 0.85));
+const sun = new THREE.DirectionalLight(0xfff2d8, 1.1);
+sun.position.set(N*0.6, N*0.9, N*0.2);
+scene.add(sun);
+// visible sun disc
+const sunDisc = new THREE.Mesh(new THREE.SphereGeometry(6,16,16), new THREE.MeshBasicMaterial({color:0xfff4e0}));
+sunDisc.position.copy(sun.position).multiplyScalar(1.1); scene.add(sunDisc);
+
+// ---- value-noise terrain ----
+function hash(x,z){ const n=Math.sin(x*127.1+z*311.7)*43758.5453; return n-Math.floor(n); }
+function vnoise(x,z){
+  const xi=Math.floor(x), zi=Math.floor(z), xf=x-xi, zf=z-zi;
+  const u=xf*xf*(3-2*xf), v=zf*zf*(3-2*zf);
+  const a=hash(xi,zi), b=hash(xi+1,zi), c=hash(xi,zi+1), d=hash(xi+1,zi+1);
+  return a*(1-u)*(1-v)+b*u*(1-v)+c*(1-u)*v+d*u*v;
+}
+function fbm(x,z){ let s=0,amp=1,f=1,tot=0; for(let o=0;o<4;o++){ s+=amp*vnoise(x*f,z*f); tot+=amp; amp*=0.5; f*=2; } return s/tot; }
+function heightAt(ix,iz){ return Math.max(1, Math.round(fbm(ix*0.055+10, iz*0.055+10)*16)); }
+
+function palette(h){
+  if(h<=WATER+0.5) return 0xcdb98a;   // sand
+  if(h<7)  return 0x57a83f;            // grass
+  if(h<11) return 0x6b8f3c;            // dark grass
+  if(h<14) return 0x8a8a90;            // rock
+  return 0xf2f5fb;                     // snow
+}
+
+const box = new THREE.BoxGeometry(1,1,1);
+const mat = new THREE.MeshLambertMaterial();
+const terrain = new THREE.InstancedMesh(box, mat, N*N);
+const m = new THREE.Matrix4(), col = new THREE.Color();
+let i=0;
+for(let gx=0; gx<N; gx++) for(let gz=0; gz<N; gz++){
+  const h = heightAt(gx,gz);
+  m.makeScale(1, h, 1); m.setPosition(gx-N/2, h/2, gz-N/2);
+  terrain.setMatrixAt(i, m);
+  terrain.setColorAt(i, col.setHex(palette(h)));
+  i++;
+}
+terrain.instanceMatrix.needsUpdate = true; terrain.instanceColor.needsUpdate = true;
+scene.add(terrain);
+
+// ---- water ----
+const water = new THREE.Mesh(
+  new THREE.PlaneGeometry(N,N),
+  new THREE.MeshLambertMaterial({color:0x2d6bb0, transparent:true, opacity:0.7})
+);
+water.rotation.x = -Math.PI/2; water.position.set(0, WATER, 0); scene.add(water);
+
+// ---- trees on grass above water ----
+const trunkG=new THREE.BoxGeometry(0.6,3,0.6), leafG=new THREE.BoxGeometry(2.6,2.6,2.6);
+const trunkM=new THREE.MeshLambertMaterial({color:0x6b4a2b}), leafM=new THREE.MeshLambertMaterial({color:0x2f7d34});
+const TRN=70; const trunks=new THREE.InstancedMesh(trunkG,trunkM,TRN), leaves=new THREE.InstancedMesh(leafG,leafM,TRN);
+let t=0, tries=0;
+while(t<TRN && tries<TRN*8){
+  tries++;
+  const gx=2+Math.floor(Math.random()*(N-4)), gz=2+Math.floor(Math.random()*(N-4));
+  const h=heightAt(gx,gz);
+  if(h<=WATER+1 || h>=12) continue;
+  m.makeTranslation(gx-N/2, h+1.5, gz-N/2); trunks.setMatrixAt(t,m);
+  m.makeTranslation(gx-N/2, h+3.6, gz-N/2); leaves.setMatrixAt(t,m);
+  t++;
+}
+trunks.count=t; leaves.count=t; trunks.instanceMatrix.needsUpdate=true; leaves.instanceMatrix.needsUpdate=true;
+scene.add(trunks); scene.add(leaves);
+
+// ---- camera control ----
+const look = {x:0, y:0};          // yaw, pitch offsets from auto
+let angle = 0, radius = N*0.62, camY = 24, autoDrift = true;
+const keys = {};
+addEventListener('keydown', e=>{
+  keys[e.key]=true;
+  if(e.key===' ') autoDrift=!autoDrift;
+  if(e.key==='f'||e.key==='F') (document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen());
+  if(e.key==='h'||e.key==='H') hint.classList.toggle('gone');
+});
+addEventListener('keyup', e=>keys[e.key]=false);
+const hint=document.getElementById('hint');
+setTimeout(()=>hint.classList.add('gone'), 6000);
+
+const center = new THREE.Vector3(0, 6, 0);
+function tick(){
+  requestAnimationFrame(tick);
+  if(autoDrift) angle += 0.0012;
+  if(keys['ArrowLeft']) angle -= 0.01;
+  if(keys['ArrowRight']) angle += 0.01;
+  if(keys['ArrowUp']) camY = Math.min(70, camY+0.4);
+  if(keys['ArrowDown']) camY = Math.max(6, camY-0.4);
+  if(keys['w']||keys['W']) radius = Math.max(12, radius-0.5);
+  if(keys['s']||keys['S']) radius = Math.min(N*1.2, radius+0.5);
+  if(keys['[']) camera.fov = Math.min(100, camera.fov+0.5), camera.updateProjectionMatrix();
+  if(keys[']']) camera.fov = Math.max(30, camera.fov-0.5), camera.updateProjectionMatrix();
+
+  const bob = Math.sin(performance.now()*0.0004)*1.2;
+  camera.position.set(Math.cos(angle)*radius, camY+bob, Math.sin(angle)*radius);
+  camera.lookAt(center);
+  renderer.render(scene, camera);
+}
+function resize(){ renderer.setSize(innerWidth,innerHeight); camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize(); tick();
+</script>
+</body>
+</html>
