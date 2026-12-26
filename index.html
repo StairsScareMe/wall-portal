@@ -69,7 +69,7 @@
     <span class="pill" id="fps">– fps</span>
   </div>
   <div id="controls">
-    <div class="row"><label>Sensitivity</label><input type="range" id="sens" min="0" max="100" value="55"></div>
+    <div class="row"><label>Sensitivity</label><input type="range" id="sens" min="0" max="100" value="45"></div>
     <div class="row"><label>Dot size min</label><input type="range" id="minarea" min="1" max="100" value="12"></div>
     <div class="row">
       <button class="minibtn" id="flip">Flip camera</button>
@@ -85,10 +85,10 @@
 // ---------- shared: the 4 corner colors (same in projector + camera) ----------
 // order: TL, TR, BR, BL  (matches world unit-square corners below)
 const CORNERS = [
-  { name:'TL', hue:0,   css:'#ff1133' }, // red
-  { name:'TR', hue:135, css:'#22ff55' }, // green
-  { name:'BR', hue:225, css:'#2a7bff' }, // blue
-  { name:'BL', hue:55,  css:'#ffdd22' }, // yellow
+  { name:'TL', hue:0,   css:'#ff3030' }, // red
+  { name:'TR', hue:120, css:'#30ff30' }, // green
+  { name:'BR', hue:226, css:'#3060ff' }, // blue
+  { name:'BL', hue:300, css:'#ff30ff' }, // magenta (far from green; yellow was too close)
 ];
 const WORLD = [ [0,0],[1,0],[1,1],[0,1] ]; // unit square, same order as CORNERS
 
@@ -120,8 +120,6 @@ function startProjector(){
     pts.forEach((p,i)=>{
       ctx.beginPath(); ctx.fillStyle = CORNERS[i].css;
       ctx.arc(p[0],p[1],r,0,7); ctx.fill();
-      // small white core helps the camera find the centroid cleanly
-      ctx.beginPath(); ctx.fillStyle = '#fff'; ctx.arc(p[0],p[1],r*0.22,0,7); ctx.fill();
     });
   }
   draw();
@@ -179,7 +177,8 @@ function loop(){
   const hueTol = 24;
   const minArea = Math.max(2, +$('minarea').value * (pw*ph)/(480*360) * 0.6);
 
-  // accumulate centroid per corner color
+  // pass A: classify each pixel to its closest corner color
+  const cls = new Int8Array(pw*ph).fill(-1);
   const acc = CORNERS.map(()=>({x:0,y:0,n:0}));
   const maskOut = showMask ? octx.createImageData(pw,ph) : null;
   for(let y=0;y<ph;y++){
@@ -190,8 +189,24 @@ function loop(){
       let best=-1,bd=hueTol;
       for(let k=0;k<4;k++){ const d=hueDist(h,CORNERS[k].hue); if(d<bd){bd=d;best=k;} }
       if(best<0) continue;
+      cls[y*pw+x]=best;
       const a=acc[best]; a.x+=x; a.y+=y; a.n++;
-      if(maskOut){ const j=i; maskOut.data[j]=data[i];maskOut.data[j+1]=data[i+1];maskOut.data[j+2]=data[i+2];maskOut.data[j+3]=255; }
+      if(maskOut){ maskOut.data[i]=data[i];maskOut.data[i+1]=data[i+1];maskOut.data[i+2]=data[i+2];maskOut.data[i+3]=255; }
+    }
+  }
+  // pass B: refine each centroid to the cluster near the first-pass centroid (drops stray pixels)
+  const Rgate = Math.max(10, pw*0.08), Rg2 = Rgate*Rgate;
+  const accR = CORNERS.map(()=>({x:0,y:0,n:0}));
+  for(let k=0;k<4;k++){
+    if(acc[k].n<1) continue;
+    const cx=acc[k].x/acc[k].n, cy=acc[k].y/acc[k].n;
+    const x0=Math.max(0,(cx-Rgate)|0), x1=Math.min(pw-1,Math.ceil(cx+Rgate));
+    const y0=Math.max(0,(cy-Rgate)|0), y1=Math.min(ph-1,Math.ceil(cy+Rgate));
+    const a=accR[k];
+    for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
+      if(cls[y*pw+x]!==k) continue;
+      const dx=x-cx,dy=y-cy; if(dx*dx+dy*dy>Rg2) continue;
+      a.x+=x; a.y+=y; a.n++;
     }
   }
   // overlay fills the window; map processing coords -> displayed video rect (object-fit:contain)
@@ -208,7 +223,7 @@ function loop(){
   // centroids in display coords
   const pts=[]; let found=0;
   for(let k=0;k<4;k++){
-    const a=acc[k];
+    const a=accR[k];
     if(a.n>=minArea){
       const cx=a.x/a.n, cy=a.y/a.n;
       const dx = fit.x + (cx/pw)*fit.w, dy = fit.y + (cy/ph)*fit.h;
